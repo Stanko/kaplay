@@ -5,6 +5,9 @@ import { type Attributes, BlendMode, type RenderProps } from "../../types";
 import type { Texture } from "../gfx";
 import { height, width } from "../stack";
 
+// The renderer copies the populated prefix of this interleaved vertex buffer.
+const vv: number[] = [];
+
 export function drawRaw(
     attributes: Attributes,
     indices: number[],
@@ -22,19 +25,17 @@ export function drawRaw(
         return;
     }
 
-    const transform = _k.gfx.transform;
-
+    const { transform, scratchPt } = _k.gfx;
     const vertLength = attributes.pos.length / 2;
-    const vv: number[] = new Array(vertLength * 8);
 
     let index = 0;
     for (let i = 0; i < vertLength; i++) {
-        _k.gfx.scratchPt.x = attributes.pos[i * 2];
-        _k.gfx.scratchPt.y = attributes.pos[i * 2 + 1];
-        transform.transformPointV(_k.gfx.scratchPt, _k.gfx.scratchPt);
+        scratchPt.x = attributes.pos[i * 2];
+        scratchPt.y = attributes.pos[i * 2 + 1];
+        transform.transformPointV(scratchPt, scratchPt);
 
-        vv[index++] = _k.gfx.scratchPt.x;
-        vv[index++] = _k.gfx.scratchPt.y;
+        vv[index++] = scratchPt.x;
+        vv[index++] = scratchPt.y;
         vv[index++] = attributes.uv[i * 2];
         vv[index++] = attributes.uv[i * 2 + 1];
         vv[index++] = attributes.color[i * 3] / 255;
@@ -54,5 +55,6 @@ export function drawRaw(
         width(),
         height(),
         _k.gfx.fixed || fixed,
+        index,
     );
 }
