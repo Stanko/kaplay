@@ -9,37 +9,44 @@ import {
     objectTransformNeedsUpdate,
 } from "../../ecs/entity/GameObjRaw";
 import { exists, isPaused } from "../../ecs/entity/utils";
-import { drawRect } from "../../gfx/draw/drawRect";
-import { loadIdentity, pushMatrix } from "../../gfx/stack";
 import type { GameObj } from "../../types";
-import { type Rect, vec2 } from "../math";
+import type { Rect } from "../math";
 import { calcTransform } from "../various";
-import type { Vec2 } from "../Vec2";
 
 export type HashGridOpt = {
     hashGridSize?: number;
 };
 
+type AreaObject = GameObj<AreaComp>;
+
 export class HashGrid {
     bounds: Rect;
     cellSize: number;
-    columns: number;
+    columns = 0;
     grid: Array<Array<GameObj<AreaComp>>> = [];
     hashesForObject: Map<GameObj<AreaComp>, Array<number>> = new Map<
         GameObj<AreaComp>,
         Array<number>
     >();
-    versionsForObject: Map<GameObj<AreaComp>, [number, number, number]> =
-        new Map<
-            GameObj<AreaComp>,
-            [number, number, number]
-        >();
+    versionsForObject: Map<
+        AreaObject,
+        [
+            transformVersion: number,
+            renderAreaVersion: number,
+            localAreaVersion: number,
+        ]
+    > = new Map();
+    private readonly cellIndexScratch: number[] = [];
 
     constructor(bounds: Rect, opt: HashGridOpt) {
         this.bounds = bounds.clone();
         this.cellSize = opt.hashGridSize || DEF_HASH_GRID_SIZE;
-        this._clampBoundsToCellSize();
-        this.columns = Math.floor(this.bounds.width / this.cellSize);
+        this.setBounds(
+            bounds.pos.x,
+            bounds.pos.y,
+            bounds.pos.x + bounds.width,
+            bounds.pos.y + bounds.height,
+        );
     }
 
     add(obj: GameObj<AreaComp>) {
@@ -48,9 +55,9 @@ export class HashGrid {
             this._resizeToFit(bbox);
         }
         // Add the object to all cells covered by its bbox
-        const hashes = this._hashRect(bbox);
-        for (let i = 0; i < hashes.length; i++) {
-            const hash = hashes[i];
+        const hashes: number[] = [];
+        this.writeCellIndices(bbox, hashes);
+        for (const hash of hashes) {
             this._addObjectToGridByHash(obj, hash);
         }
         this.hashesForObject.set(obj, hashes);
@@ -65,8 +72,7 @@ export class HashGrid {
         // Remove the object from all cells it is contained in
         const hashes = this.hashesForObject.get(obj);
         if (hashes) {
-            for (let i = 0; i < hashes.length; i++) {
-                const hash = hashes[i];
+            for (const hash of hashes) {
                 this._removeObjectFromGridByHash(obj, hash);
             }
         }
@@ -81,15 +87,19 @@ export class HashGrid {
     }
 
     update() {
-        const oldSet = new Set<number>();
-        const newSet = new Set<number>();
+        const newHashes = this.cellIndexScratch;
         for (const [obj, oldHashes] of this.hashesForObject) {
             // Check if this world area changed since last frame
-            const versions = this.versionsForObject.get(obj);
+            const versions = this.versionsForObject.get(obj)!;
+            const [previousTransform, previousRenderArea, previousLocalArea] =
+                versions;
+            const transformVersion = getTransformVersion(obj);
+            const renderAreaVersion = getRenderAreaVersion(obj);
+            const localAreaVersion = getLocalAreaVersion(obj);
             if (
-                versions![0] === getTransformVersion(obj)
-                && versions![1] === getRenderAreaVersion(obj)
-                && versions![2] === getLocalAreaVersion(obj)
+                previousTransform === transformVersion
+                && previousRenderArea === renderAreaVersion
+                && previousLocalArea === localAreaVersion
             ) {
                 // No change
                 continue;
@@ -99,75 +109,44 @@ export class HashGrid {
                 calcTransform(obj, obj.transform);
             }
             else {
-                versions![0] = getTransformVersion(obj);
+                versions[0] = transformVersion;
             }
-            versions![1] = getRenderAreaVersion(obj);
-            versions![2] = getLocalAreaVersion(obj);
+            versions[1] = renderAreaVersion;
+            versions[2] = localAreaVersion;
 
-            // Retrieve the old hashes
-            for (let i = 0; i < oldHashes.length; i++) {
-                const hash = oldHashes[i];
-                oldSet.add(hash);
+            this.writeCellIndices(obj.worldBbox(), newHashes);
+            if (!sameCellIndices(oldHashes, newHashes)) {
+                this.updateCellMembership(obj, oldHashes, newHashes);
             }
-            // Get the hashes of the updated world bbox
-            const newHashes = this._hashRect(obj.worldBbox());
-            for (let i = 0; i < newHashes.length; i++) {
-                const hash = newHashes[i];
-                newSet.add(hash);
-            }
-            // Check if there is a difference between old and new hashes
-            if (oldSet.symmetricDifference(newSet).size == 0) {
-                oldSet.clear();
-                newSet.clear();
-                // No change
-                continue;
-            }
-            // Remove the object from cells it no longer occupies
-            for (const hash of oldSet.difference(newSet)) {
-                this._removeObjectFromGridByHash(obj, hash);
-            }
-            // Add the object to newly occupied cells
-            for (const hash of newSet.difference(oldSet)) {
-                this._addObjectToGridByHash(obj, hash);
-            }
-            // Replace the hashes
-            oldHashes.length = 0;
-            for (let i = 0; i < newHashes.length; i++) {
-                const hash = newHashes[i];
-                oldHashes.push(hash);
-            }
-            oldSet.clear();
-            newSet.clear();
         }
-
-        /*for (const i in this.grid) {
-            loadIdentity();
-            if (this.grid[i].length) {
-                drawRect({
-                    pos: vec2(i % this.columns, Math.floor(i / this.columns))
-                        .scale(this.cellSize),
-                    width: this.cellSize,
-                    height: this.cellSize,
-                });
-            }
-        }*/
     }
 
-    /**
-     * Iterates all object pairs which potentially collide
-     */
+    /** Visits each potential collision pair once. */
     iterPairs(
         pairCb: (obj1: GameObj<AreaComp>, obj2: GameObj<AreaComp>) => void,
     ) {
-        const checked = new Set<GameObj<AreaComp>>();
+        const gridAtStart = this.grid;
+        const processedObjects = new Set<AreaObject>();
+
+        // Earlier collision callbacks can change which objects are eligible.
         for (const [obj1, hashes] of this.hashesForObject) {
+            // Rebuilding replaces the cells and can reinsert visited objects.
+            if (this.grid !== gridAtStart && processedObjects.has(obj1)) {
+                continue;
+            }
             if (!isValidCollisionObject(obj1)) continue;
-            checked.add(obj1);
+            processedObjects.add(obj1);
+
             const collisions = new Set<GameObj<AreaComp>>();
             for (let i = 0; i < hashes.length; i++) {
                 const hash = hashes[i];
-                for (const obj2 of this.grid[hash]) {
-                    if (isValidCollisionObject(obj2) && !checked.has(obj2)) {
+                const cell = this.grid[hash];
+                for (let j = 0; j < cell.length; j++) {
+                    const obj2 = cell[j];
+                    if (
+                        !processedObjects.has(obj2)
+                        && isValidCollisionObject(obj2)
+                    ) {
                         collisions.add(obj2);
                     }
                 }
@@ -178,75 +157,112 @@ export class HashGrid {
         }
     }
 
-    /**
-     * Retrieves all object which potentially collide with the rectangle
-     */
+    /** Visits objects in the cells covered by the rectangle. */
     retrieve(rect: Rect, retrieveCb: (obj: GameObj<AreaComp>) => void) {
         // Get the hashes of the covered cells
-        const hashes = this._hashRect(rect);
+        const hashes = this.cellIndexScratch;
+        this.writeCellIndices(rect, hashes);
         // Collect the objects inside the cells
         const hits = new Set<GameObj<AreaComp>>();
         for (let i = 0; i < hashes.length; i++) {
             const hash = hashes[i];
             const cell = this.grid[hash];
             if (cell) {
-                for (let i = 0; i < cell.length; i++) {
-                    hits.add(cell[i]);
+                for (let j = 0; j < cell.length; j++) {
+                    hits.add(cell[j]);
                 }
             }
         }
         hits.forEach(retrieveCb);
     }
 
-    private _hashPoint(point: Vec2) {
-        const x = Math.floor((point.x - this.bounds.pos.x) / this.cellSize);
-        const y = Math.floor((point.y - this.bounds.pos.y) / this.cellSize);
-        return x + y * this.columns;
+    private writeCellIndices(rect: Rect, cellIndices: number[]) {
+        const cellSize = this.cellSize;
+        const left = rect.pos.x - this.bounds.pos.x;
+        const top = rect.pos.y - this.bounds.pos.y;
+        const right = left + rect.width;
+        const bottom = top + rect.height;
+        if (
+            right < -cellSize || left > this.bounds.width + cellSize
+            || bottom < -cellSize || top > this.bounds.height + cellSize
+            || left > right || top > bottom
+        ) {
+            cellIndices.length = 0;
+            return;
+        }
+
+        // Fold the one-cell buffer into the edge cells. Include both ends
+        // so touching rectangles share a cell.
+        const maxColumn = this.columns - 1;
+        const maxRow = Math.round(this.bounds.height / cellSize) - 1;
+        const firstColumn = Math.min(
+            maxColumn,
+            Math.floor(Math.max(0, left) / cellSize),
+        );
+        const lastColumn = Math.min(
+            maxColumn,
+            Math.floor(Math.max(0, right) / cellSize),
+        );
+        const firstRow = Math.min(
+            maxRow,
+            Math.floor(Math.max(0, top) / cellSize),
+        );
+        const lastRow = Math.min(
+            maxRow,
+            Math.floor(Math.max(0, bottom) / cellSize),
+        );
+
+        // Row-major order gives the membership update a sorted, unique list.
+        let count = 0;
+        for (let row = firstRow; row <= lastRow; row++) {
+            const rowStart = row * this.columns;
+            for (let column = firstColumn; column <= lastColumn; column++) {
+                cellIndices[count++] = rowStart + column;
+            }
+        }
+        cellIndices.length = count;
     }
 
-    private _hashRect(rect: Rect) {
-        rect = rect.clone();
-
-        // Clamp rect
-        // TODO: remove this once update resizes too
-        if (rect.pos.x < this.bounds.pos.x) {
-            const diff = this.bounds.pos.x - rect.pos.x;
-            rect.pos.x = this.bounds.pos.x;
-            rect.width -= diff;
-        }
-        if (rect.pos.y < this.bounds.pos.y) {
-            const diff = this.bounds.pos.y - rect.pos.y;
-            rect.pos.y = this.bounds.pos.y;
-            rect.height -= diff;
-        }
-        if (rect.pos.x + rect.width > this.bounds.pos.x + this.bounds.width) {
-            rect.width = this.bounds.pos.x + this.bounds.width - rect.pos.x;
-        }
-        if (rect.pos.y + rect.height > this.bounds.pos.y + this.bounds.height) {
-            rect.height = this.bounds.pos.y + this.bounds.height - rect.pos.y;
-        }
-
-        // Calculate hashes
-        const w = Math.floor(this.bounds.width / this.cellSize);
-        let hash = this._hashPoint(rect.pos);
-        const hashes = [];
-        const rw = Math.ceil(rect.width / this.cellSize);
-        const rh = Math.ceil(rect.height / this.cellSize);
-        for (let y = 0; y <= rh; y++) {
-            for (let x = 0; x <= rw; x++) {
-                hashes.push(hash);
-                hash++;
+    private updateCellMembership(
+        obj: AreaObject,
+        previousCells: number[],
+        nextCells: number[],
+    ) {
+        let previousIndex = 0;
+        let nextIndex = 0;
+        while (
+            previousIndex < previousCells.length && nextIndex < nextCells.length
+        ) {
+            const previousCell = previousCells[previousIndex];
+            const nextCell = nextCells[nextIndex];
+            if (previousCell === nextCell) {
+                previousIndex++;
+                nextIndex++;
             }
-            hash += w - rw - 1;
+            else if (previousCell < nextCell) {
+                this._removeObjectFromGridByHash(obj, previousCell);
+                previousIndex++;
+            }
+            else {
+                this._addObjectToGridByHash(obj, nextCell);
+                nextIndex++;
+            }
         }
-        return hashes;
+        for (; previousIndex < previousCells.length; previousIndex++) {
+            this._removeObjectFromGridByHash(obj, previousCells[previousIndex]);
+        }
+        for (; nextIndex < nextCells.length; nextIndex++) {
+            this._addObjectToGridByHash(obj, nextCells[nextIndex]);
+        }
+
+        previousCells.length = nextCells.length;
+        for (let i = 0; i < nextCells.length; i++) {
+            previousCells[i] = nextCells[i];
+        }
     }
 
     private _addObjectToGridByHash(obj: GameObj<AreaComp>, hash: number) {
-        if (!this.grid[hash]) {
-            this.grid[hash] = [];
-        }
-        this.grid[hash].push(obj);
+        (this.grid[hash] ??= []).push(obj);
     }
 
     private _removeObjectFromGridByHash(obj: GameObj<AreaComp>, hash: number) {
@@ -267,23 +283,20 @@ export class HashGrid {
 
     private _resizeToFit(bbox: Rect) {
         // Rectangle union
-        this.bounds.pos.x = Math.min(this.bounds.pos.x, bbox.pos.x);
-        this.bounds.pos.y = Math.min(this.bounds.pos.y, bbox.pos.y);
-        this.bounds.width = Math.max(
-            this.bounds.pos.x + this.bounds.width,
-            bbox.pos.x + bbox.width,
-        ) - this.bounds.pos.x;
-        this.bounds.height = Math.max(
-            this.bounds.pos.y + this.bounds.height,
-            bbox.pos.y + bbox.height,
-        ) - this.bounds.pos.y;
+        this.setBounds(
+            Math.min(this.bounds.pos.x, bbox.pos.x),
+            Math.min(this.bounds.pos.y, bbox.pos.y),
+            Math.max(
+                this.bounds.pos.x + this.bounds.width,
+                bbox.pos.x + bbox.width,
+            ),
+            Math.max(
+                this.bounds.pos.y + this.bounds.height,
+                bbox.pos.y + bbox.height,
+            ),
+        );
 
-        this._clampBoundsToCellSize();
-        this.columns = Math.floor(this.bounds.width / this.cellSize);
-
-        // TODO: Recalculate hashes instead of restarting from scratch
         const objects = [...this.hashesForObject.keys()];
-
         this.clear();
 
         for (const obj of objects) {
@@ -291,16 +304,32 @@ export class HashGrid {
         }
     }
 
-    private _clampBoundsToCellSize() {
-        this.bounds.pos.x = Math.floor(this.bounds.pos.x / this.cellSize)
-            * this.cellSize;
-        this.bounds.pos.y = Math.floor(this.bounds.pos.y / this.cellSize)
-            * this.cellSize;
-        this.bounds.width = Math.ceil(this.bounds.width / this.cellSize)
-            * this.cellSize;
-        this.bounds.height = Math.ceil(this.bounds.height / this.cellSize)
-            * this.cellSize;
+    private setBounds(
+        left: number,
+        top: number,
+        right: number,
+        bottom: number,
+    ) {
+        const firstColumn = Math.floor(left / this.cellSize);
+        const firstRow = Math.floor(top / this.cellSize);
+        this.columns = Math.max(
+            1,
+            Math.ceil(right / this.cellSize) - firstColumn,
+        );
+        const rows = Math.max(1, Math.ceil(bottom / this.cellSize) - firstRow);
+        this.bounds.pos.x = firstColumn * this.cellSize;
+        this.bounds.pos.y = firstRow * this.cellSize;
+        this.bounds.width = this.columns * this.cellSize;
+        this.bounds.height = rows * this.cellSize;
     }
+}
+
+function sameCellIndices(previousCells: number[], nextCells: number[]) {
+    if (previousCells.length !== nextCells.length) return false;
+    for (let i = 0; i < previousCells.length; i++) {
+        if (previousCells[i] !== nextCells[i]) return false;
+    }
+    return true;
 }
 
 function isValidCollisionObject(obj: GameObj) {
