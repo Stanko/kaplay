@@ -553,7 +553,7 @@ export interface GameObjRaw {
 
 export type InternalGameObjRaw = GameObjRaw & {
     /** @readonly */
-    _parent: GameObj;
+    _parent: GameObj | null;
     /** @readonly */
     _compsIds: Set<string>;
     /** @readonly */
@@ -613,6 +613,7 @@ export type InternalGameObjRaw = GameObjRaw & {
      * @param compId - Component ID for searching.
      */
     _checkDependents(compId: string): void;
+    _setParent(parent: GameObj | null, worldVersion?: number): void;
     /**
      * Check if the game obj changed the effective paused state
      * and trigger the onPause / onUnpause events recursively if needed
@@ -699,10 +700,11 @@ export const GameObjRawPrototype: Omit<
     target: null as any,
 
     // #region Setters and Getters
-    set parent(p: GameObj) {
-        // We assume this will never be ran in root
-        // so this is GameObj
+    set parent(p: GameObj | null) {
+        this._setParent(p);
+    },
 
+    _setParent(p, worldVersion) {
         if (this.id === null) {
             throw new Error("Can't re-parent destroyed object");
         }
@@ -716,11 +718,11 @@ export const GameObjRawPrototype: Omit<
         const index = this._parent
             ? this._parent.children.indexOf(this as unknown as GameObj)
             : -1;
-        if (index !== -1) {
+        if (this._parent && index !== -1) {
             this._parent.children.splice(index, 1);
         }
         this._parent = p;
-        this._transformVersion = nextTransformVersion();
+        this._transformVersion = worldVersion ?? nextTransformVersion();
         if (p) {
             p.children.push(this as unknown as GameObj);
         }
@@ -800,7 +802,7 @@ export const GameObjRawPrototype: Omit<
         opt: SetParentOpt,
     ) {
         if (this._parent === p) return;
-        const oldTransform = this._parent?.transform;
+        const oldTransform = this._parent?.transform!;
         const newTransform = p.transform;
         if ((opt.keep & KeepFlags.Pos) && this.pos !== undefined) {
             oldTransform.transformPointV(this.pos, this.pos);
@@ -927,7 +929,8 @@ export const GameObjRawPrototype: Omit<
     },
 
     remove(this: InternalGameObjRaw, obj: GameObj): void {
-        obj.parent = null;
+        // Unpause and show callbacks can read bounds during detachment.
+        obj._setParent(null, syncWorldTransform(obj));
 
         const trigger = (o: GameObj) => {
             o.trigger("destroy");

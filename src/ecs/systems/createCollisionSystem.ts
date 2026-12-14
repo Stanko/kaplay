@@ -52,8 +52,7 @@ export const createCollisionSystem = (
 
     // Earlier callbacks in the same pass can make a queued pair invalid.
     function canCollide(obj: GameObj<AreaComp>): boolean {
-        return obj.exists()
-            && obj.has("area")
+        return obj.has("area")
             && (obj.isSensor || obj.has("body"))
             && !isPaused(obj);
     }
@@ -62,7 +61,10 @@ export const createCollisionSystem = (
         obj: GameObj<AreaComp>,
         other: GameObj<AreaComp>,
     ): boolean {
-        if (!canCollide(obj) || !canCollide(other)) return false;
+        // Destroyed objects may have already released their render shape.
+        if (!obj.exists() || !other.exists()) return false;
+        // The area may have been removed by an earlier callback.
+        if (!obj.collisionIgnore || !other.collisionIgnore) return false;
 
         for (const tag of obj.collisionIgnore) {
             if (other.is(tag)) {
@@ -75,7 +77,8 @@ export const createCollisionSystem = (
             }
         }
         const res = narrowPhaseIntersection(obj.worldArea(), other.worldArea());
-        if (res) {
+        // Defer the remaining checks until the shapes overlap.
+        if (res && canCollide(obj) && canCollide(other)) {
             const col1 = new Collision(
                 obj,
                 other,

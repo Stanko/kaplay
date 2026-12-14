@@ -29,6 +29,107 @@ test("nested sensor bounds follow ancestor changes without a draw", async ({ pag
     expect(positions).toEqual([20, 30, 50, 10]);
 });
 
+test("a destroyed nested sensor keeps its last world position", async ({ page }) => {
+    const positions = await page.evaluate(() => {
+        const k = kaplay({ global: false });
+        k.setVolume(0);
+
+        const addNested = () => {
+            const parent = k.add([k.pos(200, 50)]);
+            const sensor = parent.add([
+                k.pos(0, 0),
+                k.rect(12, 12),
+                k.area({ isSensor: true }),
+            ]);
+            // Move both, so the area isn't up to date when destroyed
+            sensor.pos = k.vec2(10, 10);
+            parent.pos = k.vec2(300, 50);
+            return { parent, sensor };
+        };
+
+        const positions: number[] = [];
+        for (const destroyed of ["sensor", "parent"] as const) {
+            const objs = addNested();
+            objs.sensor.onDestroy(() => {
+                positions.push(objs.sensor.worldBbox().pos.x);
+            });
+            objs[destroyed].destroy();
+            positions.push(objs.sensor.worldBbox().pos.x);
+        }
+        return positions;
+    });
+
+    expect(positions).toEqual([310, 310, 310, 310]);
+});
+
+test("destroying a child preserves bounds through unpause, show and collision end", async ({ page }) => {
+    const positions = await page.evaluate(() => {
+        const k = kaplay({ global: false });
+        k.setVolume(0);
+
+        const parent = k.add([k.pos(200, 50)]);
+        const child = parent.add([
+            k.pos(10, 0),
+            k.rect(12, 12),
+            k.area({ isSensor: true }),
+        ]);
+        const other = k.add([
+            k.pos(212, 52),
+            k.rect(12, 12),
+            k.area({ isSensor: true }),
+        ]);
+        const positions: number[] = [];
+        child.onUnpause(() => positions.push(child.worldBbox().pos.x));
+        child.onShow(() => positions.push(child.worldBbox().pos.x));
+        child.onDestroy(() => positions.push(child.worldBbox().pos.x));
+        other.onCollideEnd(target => positions.push(target.worldBbox().pos.x));
+
+        k._k.game.systems.find(s => s.name === "collision")!.run();
+        other.fixedUpdate();
+        parent.paused = true;
+        parent.hidden = true;
+        parent.pos.x += 20;
+        child.destroy();
+        other.fixedUpdate();
+        return positions;
+    });
+
+    expect(positions).toEqual([230, 230, 230, 230]);
+});
+
+test("grid skips a destroyed target before reading its shape", async ({ page }) => {
+    const destroyed = await page.evaluate(() => {
+        const k = kaplay({
+            global: false,
+            width: 480,
+            height: 270,
+            broadPhaseCollisionAlgorithm: "grid",
+        });
+        k.setVolume(0);
+
+        const sensor = (x: number) =>
+            k.add([
+                k.pos(x, 100),
+                k.rect(12, 12),
+                k.area({ isSensor: true }),
+            ]);
+        const source = sensor(100);
+        const trigger = sensor(102);
+        const target = sensor(104);
+        target.onDestroy(() => target.unuse("rect"));
+        source.onCollideUpdate(other => {
+            if (other !== trigger) return;
+            target.pos.x++;
+            target.destroy();
+        });
+
+        k._k.game.systems.find(s => s.name === "collision")!.run();
+        return !target.exists();
+    });
+
+    expect(destroyed).toBe(true);
+});
+
 // Sensors are placed diagonally, so both sweep and prune axes
 // visit the pairs in the order they were added.
 for (const broadPhase of ["sap", "sapv", "quadtree", "grid"] as const) {
@@ -232,6 +333,78 @@ for (const broadPhase of ["sap", "sapv", "quadtree", "grid"] as const) {
 
                 expect(result).toEqual({ paused: true, collided: false });
             });
+        }
+
+        for (const change of ["area", "body", "isSensor"] as const) {
+            for (const endpoint of ["source", "target"] as const) {
+                test(`a queued pair is skipped when its ${endpoint} loses ${change}`, async ({ page }) => {
+                    const result = await page.evaluate(
+                        ([broadPhase, change, endpoint]) => {
+                            const k = kaplay({
+                                global: false,
+                                width: 480,
+                                height: 270,
+                                broadPhaseCollisionAlgorithm: broadPhase,
+                                narrowPhaseCollisionAlgorithm: "box",
+                            });
+                            k.setVolume(0);
+
+                            const runCollision = k._k.game.systems.find(s =>
+                                s.name === "collision"
+                            )!.run;
+                            const isSensor = change === "isSensor";
+                            const addObj = (offset: number) => {
+                                const obj = k.add([
+                                    k.pos(100 + offset, 100 + offset),
+                                    k.rect(12, 12),
+                                    k.area({ isSensor }),
+                                ]);
+                                if (!isSensor) {
+                                    obj.use(k.body({ isStatic: true }));
+                                }
+                                return obj;
+                            };
+                            const source = addObj(0);
+                            const trigger = addObj(2);
+                            const target = addObj(4);
+                            const changed = endpoint === "source"
+                                ? source
+                                : target;
+                            let didChange = false;
+                            let collided = false;
+
+                            source.onCollideUpdate(other => {
+                                if (other !== trigger) {
+                                    return;
+                                }
+                                didChange = true;
+                                if (isSensor) {
+                                    changed.isSensor = false;
+                                }
+                                else changed.unuse(change);
+                            });
+                            const onHit = (a: unknown, b: unknown) => {
+                                if (didChange && a === b) {
+                                    collided = true;
+                                }
+                            };
+                            source.onCollideUpdate(o =>
+                                onHit(o, target)
+                            );
+                            target.onCollideUpdate(o => onHit(o, source));
+
+                            runCollision();
+                            return { didChange, collided };
+                        },
+                        [broadPhase, change, endpoint] as const,
+                    );
+
+                    expect(result).toEqual({
+                        didChange: true,
+                        collided: false,
+                    });
+                });
+            }
         }
 
         test("toggling pause in place does not end an ongoing collision", async ({ page }) => {
