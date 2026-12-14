@@ -3,14 +3,10 @@ import {
     getLocalAreaVersion,
     getRenderAreaVersion,
 } from "../../ecs/components/physics/area";
-import {
-    getTransformVersion,
-    objectTransformNeedsUpdate,
-} from "../../ecs/entity/GameObjRaw";
+import { syncWorldTransform } from "../../ecs/entity/GameObjRaw";
 import { exists, isPaused } from "../../ecs/entity/utils";
 import type { GameObj } from "../../types";
 import type { Rect } from "../math";
-import { calcTransform } from "../various";
 import type { BroadPhaseAlgorithm } from ".";
 
 /**
@@ -96,8 +92,9 @@ export class SweepAndPruneHorizontal implements BroadPhaseAlgorithm {
 
             // Check if this world area changed since last frame
             const versions = this.versionsForObject.get(obj);
+            const transformVersion = syncWorldTransform(obj);
             if (
-                versions![0] === getTransformVersion(obj)
+                versions![0] === transformVersion
                 && versions![1] === getRenderAreaVersion(obj)
                 && versions![2] === getLocalAreaVersion(obj)
             ) {
@@ -105,12 +102,7 @@ export class SweepAndPruneHorizontal implements BroadPhaseAlgorithm {
                 continue;
             }
 
-            if (objectTransformNeedsUpdate(obj)) {
-                calcTransform(obj, obj.transform);
-            }
-            else {
-                versions![0] = getTransformVersion(obj);
-            }
+            versions![0] = transformVersion;
             versions![1] = getRenderAreaVersion(obj);
             versions![2] = getLocalAreaVersion(obj);
 
@@ -261,8 +253,9 @@ export class SweepAndPruneVertical implements BroadPhaseAlgorithm {
 
             // Check if this world area changed since last frame
             const versions = this.versionsForObject.get(obj);
+            const transformVersion = syncWorldTransform(obj);
             if (
-                versions![0] === getTransformVersion(obj)
+                versions![0] === transformVersion
                 && versions![1] === getRenderAreaVersion(obj)
                 && versions![2] === getLocalAreaVersion(obj)
             ) {
@@ -270,12 +263,7 @@ export class SweepAndPruneVertical implements BroadPhaseAlgorithm {
                 continue;
             }
 
-            if (objectTransformNeedsUpdate(obj)) {
-                calcTransform(obj, obj.transform);
-            }
-            else {
-                versions![0] = getTransformVersion(obj);
-            }
+            versions![0] = transformVersion;
             versions![1] = getRenderAreaVersion(obj);
             versions![2] = getLocalAreaVersion(obj);
 

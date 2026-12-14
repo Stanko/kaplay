@@ -4,14 +4,10 @@ import {
     getRenderAreaVersion,
 } from "../../ecs/components/physics/area";
 
-import {
-    getTransformVersion,
-    objectTransformNeedsUpdate,
-} from "../../ecs/entity/GameObjRaw";
+import { syncWorldTransform } from "../../ecs/entity/GameObjRaw";
 import { exists, isPaused } from "../../ecs/entity/utils";
 import type { GameObj } from "../../types";
 import { Rect, vec2 } from "../math";
-import { calcTransform } from "../various";
 import type { Vec2 } from "../Vec2";
 import type { BroadPhaseAlgorithm } from ".";
 
@@ -197,7 +193,7 @@ export class Quadtree implements BroadPhaseAlgorithm {
                     else {
                         this.objects[j++] = obj;
                         Quadtree.versionsForObject.set(obj, [
-                            getTransformVersion(obj),
+                            syncWorldTransform(obj),
                             getRenderAreaVersion(obj),
                             getLocalAreaVersion(obj),
                         ]);
@@ -219,7 +215,7 @@ export class Quadtree implements BroadPhaseAlgorithm {
 
         this.objects.push(obj);
         Quadtree.versionsForObject.set(obj, [
-            getTransformVersion(obj),
+            syncWorldTransform(obj),
             getRenderAreaVersion(obj),
             getLocalAreaVersion(obj),
         ]);
@@ -326,8 +322,9 @@ export class Quadtree implements BroadPhaseAlgorithm {
             const obj = this.objects[i];
             // Check if this world area changed since last frame
             const versions = Quadtree.versionsForObject.get(obj);
+            const transformVersion = syncWorldTransform(obj);
             if (
-                versions![0] === getTransformVersion(obj)
+                versions![0] === transformVersion
                 && versions![1] === getRenderAreaVersion(obj)
                 && versions![2] === getLocalAreaVersion(obj)
             ) {
@@ -335,12 +332,7 @@ export class Quadtree implements BroadPhaseAlgorithm {
                 continue;
             }
 
-            if (objectTransformNeedsUpdate(obj)) {
-                calcTransform(obj, obj.transform);
-            }
-            else {
-                versions![0] = getTransformVersion(obj);
-            }
+            versions![0] = transformVersion;
             versions![1] = getRenderAreaVersion(obj);
             versions![2] = getLocalAreaVersion(obj);
 

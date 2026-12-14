@@ -9,7 +9,6 @@ import { drawRect } from "../../../gfx/draw/drawRect";
 import { multTranslate, popTransform, pushTransform } from "../../../gfx/stack";
 import { rgb } from "../../../math/color";
 import { Circle, Polygon, Rect, shapeFactory, vec2 } from "../../../math/math";
-import { calcTransform } from "../../../math/various";
 import { type SerializedVec2, Vec2 } from "../../../math/Vec2";
 import { _k } from "../../../shared";
 import type {
@@ -22,7 +21,7 @@ import type {
 } from "../../../types";
 import {
     type InternalGameObjRaw,
-    objectTransformNeedsUpdate,
+    syncWorldTransform,
 } from "../../entity/GameObjRaw";
 import { exists, isFixed } from "../../entity/utils";
 import type { Collision } from "../../systems/Collision";
@@ -895,21 +894,16 @@ export function area(
 
         // TODO: cache
         worldArea(this: GameObj<AreaComp | AnchorComp>): Shape {
+            const transformVersion = syncWorldTransform(this);
             const renderAreaVersion = getRenderAreaVersion(this);
             if (
                 !_worldShape
-                || _cachedTransformVersion !== (this as any)._transformVersion // Transform changed
+                || _cachedTransformVersion !== transformVersion // Transform changed
                 || (renderAreaVersion !== undefined // Render area (shape) changed
                     && _cachedRenderAreaVersion !== renderAreaVersion) // Render area (shape) changed
                 || _cachedLocalAreaVersion !== _localAreaVersion // Area settings changed
             ) {
                 const localArea = this.localArea();
-
-                // The object may have moved since its transform was computed.
-                // Caching the old transform would leave the area stuck there.
-                if (objectTransformNeedsUpdate(this)) {
-                    calcTransform(this, this.transform);
-                }
 
                 // World transform
                 const transform = this.transform.clone();
@@ -931,7 +925,7 @@ export function area(
 
                 _worldShape = localArea.transform(transform, _worldShape);
 
-                _cachedTransformVersion = (this as any)._transformVersion;
+                _cachedTransformVersion = transformVersion;
                 _cachedRenderAreaVersion = renderAreaVersion ?? 0;
                 _cachedLocalAreaVersion = _localAreaVersion;
                 _worldAreaVersion = nextWorldAreaVersion();
@@ -940,11 +934,12 @@ export function area(
         },
 
         worldBbox(this: GameObj<AreaComp>): Rect {
+            const transformVersion = syncWorldTransform(this);
             const renderAreaVersion = getRenderAreaVersion(this);
             if (
                 !_worldBBox || _worldAreaVersion !== _worldBBoxVersion
                 || !_worldShape
-                || _cachedTransformVersion !== (this as any)._transformVersion // Transform changed
+                || _cachedTransformVersion !== transformVersion // Transform changed
                 || (renderAreaVersion != undefined // Render area (shape) changed
                     && _cachedRenderAreaVersion !== renderAreaVersion) // Render area (shape) changed
                 || _cachedLocalAreaVersion !== _localAreaVersion // Area settings changed

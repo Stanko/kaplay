@@ -4,6 +4,31 @@ test.beforeEach(async ({ page }) => {
     await page.addScriptTag({ path: "dist/kaplay.js" });
 });
 
+test("nested sensor bounds follow ancestor changes without a draw", async ({ page }) => {
+    const positions = await page.evaluate(() => {
+        const k = kaplay({ global: false });
+        k.setVolume(0);
+
+        const root = k.add([k.pos(10, 0), k.scale(1), k.skew(0, 0)]);
+        const parent = root.add([k.pos(5, 10)]);
+        const sensor = parent.add([
+            k.pos(5, 0),
+            k.rect(10, 10),
+            k.area({ isSensor: true }),
+        ]);
+        const x = () => sensor.worldBbox().pos.x;
+        const initial = x();
+        root.scale = k.vec2(2);
+        const scaled = x();
+        root.skew.x = 45;
+        const skewed = x();
+        parent.parent = null;
+        return [initial, scaled, skewed, x()];
+    });
+
+    expect(positions).toEqual([20, 30, 50, 10]);
+});
+
 // Sensors are placed diagonally, so both sweep and prune axes
 // visit the pairs in the order they were added.
 for (const broadPhase of ["sap", "sapv", "quadtree", "grid"] as const) {
@@ -67,6 +92,51 @@ for (const broadPhase of ["sap", "sapv", "quadtree", "grid"] as const) {
             });
         }
 
+        test("a reused parent's sensor follows it before the next draw", async ({ page }) => {
+            const hits = await page.evaluate(broadPhase => {
+                const k = kaplay({
+                    global: false,
+                    width: 480,
+                    height: 270,
+                    broadPhaseCollisionAlgorithm: broadPhase,
+                    narrowPhaseCollisionAlgorithm: "box",
+                });
+                k.setVolume(0);
+
+                const runCollision = k._k.game.systems.find(s =>
+                    s.name === "collision"
+                )!.run;
+                const target = (x: number) =>
+                    k.add([
+                        k.pos(x, 100),
+                        k.rect(12, 12),
+                        k.area({ isSensor: true }),
+                    ]);
+                const oldTarget = target(80);
+                const newTarget = target(320);
+                const missile = k.add([k.pos(80, 100)]);
+                const sensor = missile.add([
+                    k.rect(12, 12),
+                    k.area({ isSensor: true }),
+                ]);
+
+                runCollision();
+                missile.paused = true;
+                missile.moveTo(320, 100);
+                missile.paused = false;
+
+                const hits: string[] = [];
+                sensor.onCollideUpdate(other => {
+                    if (other === oldTarget) hits.push("old");
+                    if (other === newTarget) hits.push("new");
+                });
+                runCollision();
+                return hits;
+            }, broadPhase);
+
+            expect(hits).toEqual(["new"]);
+        });
+
         test("a child moved together with its parent mid-pass collides at its new position", async ({ page }) => {
             const result = await page.evaluate(async (broadPhase) => {
                 const k = kaplay({
@@ -93,12 +163,15 @@ for (const broadPhase of ["sap", "sapv", "quadtree", "grid"] as const) {
                 const child = addSensor(104, 104, parent);
                 const player = addSensor(320, 200);
 
-                // Transforms are propagated to children once per drawn frame.
+                let staleHit = false;
+                child.onCollideUpdate(other => {
+                    if (other === boss || other === trigger) staleHit = true;
+                });
                 const moved = new Promise<void>(resolve => {
                     boss.onCollide(other => {
                         if (other !== trigger) return;
-                        child.pos = k.vec2(120, 100);
-                        parent.pos = k.vec2(200, 100);
+                        child.pos = k.vec2(105, 105);
+                        parent.pos = k.vec2(215, 95);
                         resolve();
                     });
                 });
@@ -106,13 +179,19 @@ for (const broadPhase of ["sap", "sapv", "quadtree", "grid"] as const) {
                 await k.wait(0.1);
 
                 return {
+                    staleHit,
                     boss: child.isColliding(boss),
                     player: child.isColliding(player),
                     x: child.worldBbox().pos.x,
                 };
             }, broadPhase);
 
-            expect(result).toEqual({ boss: false, player: true, x: 320 });
+            expect(result).toEqual({
+                staleHit: false,
+                boss: false,
+                player: true,
+                x: 320,
+            });
         });
 
         for (const endpoint of ["source", "target"] as const) {

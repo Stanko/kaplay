@@ -4,14 +4,10 @@ import {
     getLocalAreaVersion,
     getRenderAreaVersion,
 } from "../../ecs/components/physics/area";
-import {
-    getTransformVersion,
-    objectTransformNeedsUpdate,
-} from "../../ecs/entity/GameObjRaw";
+import { syncWorldTransform } from "../../ecs/entity/GameObjRaw";
 import { exists, isPaused } from "../../ecs/entity/utils";
 import type { GameObj } from "../../types";
 import type { Rect } from "../math";
-import { calcTransform } from "../various";
 
 export type HashGridOpt = {
     hashGridSize?: number;
@@ -62,7 +58,7 @@ export class HashGrid {
         }
         this.hashesForObject.set(obj, hashes);
         this.versionsForObject.set(obj, [
-            getTransformVersion(obj),
+            syncWorldTransform(obj),
             getRenderAreaVersion(obj),
             getLocalAreaVersion(obj),
         ]);
@@ -93,7 +89,7 @@ export class HashGrid {
             const versions = this.versionsForObject.get(obj)!;
             const [previousTransform, previousRenderArea, previousLocalArea] =
                 versions;
-            const transformVersion = getTransformVersion(obj);
+            const transformVersion = syncWorldTransform(obj);
             const renderAreaVersion = getRenderAreaVersion(obj);
             const localAreaVersion = getLocalAreaVersion(obj);
             if (
@@ -105,12 +101,7 @@ export class HashGrid {
                 continue;
             }
 
-            if (objectTransformNeedsUpdate(obj)) {
-                calcTransform(obj, obj.transform);
-            }
-            else {
-                versions[0] = transformVersion;
-            }
+            versions[0] = transformVersion;
             versions[1] = renderAreaVersion;
             versions[2] = localAreaVersion;
 

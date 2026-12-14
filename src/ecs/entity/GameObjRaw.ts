@@ -82,12 +82,25 @@ export function transformNeedsUpdate(version: number) {
     return version >= _lastTransformVersion;
 }
 
-export function objectTransformNeedsUpdate(obj: GameObj<any>) {
-    return obj._transformVersion >= _lastTransformVersion;
-}
+// Collisions can run before transformTree, even after a parent moved.
+// Versions increase globally, so the latest change in the chain identifies
+// the world transform.
+export function syncWorldTransform(obj: GameObj<any>): number {
+    // A single collider can appear in many pairs between transform changes.
+    if (obj._transformCheckedAt === _nextTransformVersion) {
+        return obj._worldTransformVersion;
+    }
 
-export function getTransformVersion(obj: GameObj<any>): number {
-    return obj._transformVersion;
+    let version = obj._transformVersion;
+    if (obj.parent) {
+        version = Math.max(version, syncWorldTransform(obj.parent));
+    }
+    if (obj._worldTransformVersion !== version) {
+        calcTransform(obj, obj.transform);
+        obj._worldTransformVersion = version;
+    }
+    obj._transformCheckedAt = _nextTransformVersion;
+    return version;
 }
 
 /**
@@ -570,6 +583,10 @@ export type InternalGameObjRaw = GameObjRaw & {
     /** @readonly */
     _transformVersion: number;
     /** @readonly */
+    _worldTransformVersion: number;
+    /** @readonly */
+    _transformCheckedAt: number;
+    /** @readonly */
     _paused: boolean;
     /** @readonly */
     _hidden: boolean;
@@ -676,7 +693,9 @@ export const GameObjRawPrototype: Omit<
     children: null as any,
     id: null as any,
     transform: null as any,
-    _transformVersion: null as any,
+    _transformVersion: -1,
+    _worldTransformVersion: -1,
+    _transformCheckedAt: -1,
     target: null as any,
 
     // #region Setters and Getters
@@ -701,9 +720,9 @@ export const GameObjRawPrototype: Omit<
             this._parent.children.splice(index, 1);
         }
         this._parent = p;
+        this._transformVersion = nextTransformVersion();
         if (p) {
             p.children.push(this as unknown as GameObj);
-            this._transformVersion = nextTransformVersion();
         }
 
         const newPaused = isPaused(this as any);
@@ -817,7 +836,7 @@ export const GameObjRawPrototype: Omit<
 
         obj.parent = this;
 
-        calcTransform(obj, obj.transform);
+        syncWorldTransform(obj);
 
         // Run global events first, so things that listen for onAdd()
         // see the object with *only* components added during make(),
@@ -1370,12 +1389,10 @@ export const GameObjRawPrototype: Omit<
             if (!this.transform) this.transform = new Mat23();
             storeMatrix(this.transform);
 
-            // If the parent changed, we need to update the version in order to make
-            // sure that areas get updated. This goes for objects that moved too, as
-            // their area may have been cached using the old parent transform.
-            if (force) {
-                this._transformVersion = nextTransformVersion();
-            }
+            this._worldTransformVersion = Math.max(
+                this._transformVersion,
+                this.parent?._worldTransformVersion ?? -1,
+            );
         }
         else {
             loadMatrix(this.transform);
