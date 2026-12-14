@@ -14,6 +14,7 @@ import {
 import { _k } from "../../shared";
 import type { GameObj } from "../../types";
 import { type AreaComp, usesArea } from "../components/physics/area";
+import { isPaused } from "../entity/utils";
 import { Collision } from "./Collision";
 export type BroadPhaseType = "sap" | "sapv" | "quadtree" | "grid";
 export type NarrowPhaseType = "gjk" | "sat" | "box";
@@ -49,10 +50,20 @@ export const createCollisionSystem = (
         ? minkowskiRectShapeIntersection
         : gjkShapeIntersection;
 
+    // Earlier callbacks in the same pass can make a queued pair invalid.
+    function canCollide(obj: GameObj<AreaComp>): boolean {
+        return obj.exists()
+            && obj.has("area")
+            && (obj.isSensor || obj.has("body"))
+            && !isPaused(obj);
+    }
+
     function narrowPhase(
         obj: GameObj<AreaComp>,
         other: GameObj<AreaComp>,
     ): boolean {
+        if (!canCollide(obj) || !canCollide(other)) return false;
+
         for (const tag of obj.collisionIgnore) {
             if (other.is(tag)) {
                 return false;

@@ -1370,9 +1370,10 @@ export const GameObjRawPrototype: Omit<
             if (!this.transform) this.transform = new Mat23();
             storeMatrix(this.transform);
 
-            // If force is true, but we didn't have a newer version,
-            // we need to update the version in order to make sure that areas get updated.
-            if (force && !localUpdateNeeded) {
+            // If the parent changed, we need to update the version in order to make
+            // sure that areas get updated. This goes for objects that moved too, as
+            // their area may have been cached using the old parent transform.
+            if (force) {
                 this._transformVersion = nextTransformVersion();
             }
         }

@@ -9,6 +9,7 @@ import { drawRect } from "../../../gfx/draw/drawRect";
 import { multTranslate, popTransform, pushTransform } from "../../../gfx/stack";
 import { rgb } from "../../../math/color";
 import { Circle, Polygon, Rect, shapeFactory, vec2 } from "../../../math/math";
+import { calcTransform } from "../../../math/various";
 import { type SerializedVec2, Vec2 } from "../../../math/Vec2";
 import { _k } from "../../../shared";
 import type {
@@ -903,6 +904,12 @@ export function area(
                 || _cachedLocalAreaVersion !== _localAreaVersion // Area settings changed
             ) {
                 const localArea = this.localArea();
+
+                // The object may have moved since its transform was computed.
+                // Caching the old transform would leave the area stuck there.
+                if (objectTransformNeedsUpdate(this)) {
+                    calcTransform(this, this.transform);
+                }
 
                 // World transform
                 const transform = this.transform.clone();
